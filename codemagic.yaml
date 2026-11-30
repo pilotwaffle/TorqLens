@@ -1,0 +1,173 @@
+# Codemagic CI for the TorqLens iOS shell (Capacitor 6, CocoaPods, static pods).
+# Modeled on NutriScan's working `ios-testflight` workflow (builds 9-11, Xcode 27.2).
+#
+# This file holds NO secrets:
+#   - App Store Connect API key: Codemagic "Developer Portal" integration
+#     `codemagic_renomargin` (same team key as RenoMargin and NutriScan).
+#   - Distribution-certificate private key: Codemagic env group `code-signing`
+#     (variable CERTIFICATE_PRIVATE_KEY), set only in the Codemagic UI.
+#   - The iOS bundle needs no app secret. It bakes only the public backend URL
+#     NEXT_PUBLIC_API_BASE_URL (see scripts/check-cap-env.mjs).
+#
+# Manual start only: there is deliberately no `triggering:` section, so pushes,
+# PRs and tags never start a build. Publishing uploads to App Store Connect
+# (TestFlight processing) only; it never submits for TestFlight beta review or
+# App Store review.
+
+workflows:
+  ios-testflight:
+    name: TorqLens iOS -> App Store Connect (upload only)
+    instance_type: mac_mini_m2          # free personal tier: 500 M2 min/month
+    max_build_duration: 60
+    integrations:
+      # Must match the key name in Codemagic > Integrations > Developer Portal.
+      app_store_connect: codemagic_renomargin
+    environment:
+      groups:
+        - code-signing                  # CERTIFICATE_PRIVATE_KEY (secret, set in Codemagic UI)
+      # 27.2 = newest stable Xcode 27 on Codemagic (27.3 is beta; Apple rejects
+      # uploads built with beta Xcode).
+      xcode: 27.2
+      node: 22
+      vars:
+        BUNDLE_ID: com.torqbusinesssolutions.torqlens
+        APP_STORE_APPLE_ID: 6783552470
+        XCODE_WORKSPACE: ios/App/App.xcworkspace
+        XCODE_PROJECT: ios/App/App.xcodeproj
+        XCODE_SCHEME: App
+        MARKETING_VERSION: "1.0.1"
+        MIN_BUILD_NUMBER: 4
+        REQUIRED_SDK_PREFIX: iphoneos27
+        # Public production backend (not a secret). Baked into the static export.
+        NEXT_PUBLIC_API_BASE_URL: https://torqlens.vercel.app
+    scripts:
+      - name: Toolchain report
+        script: |
+          sw_vers
+          xcodebuild -version
+          xcodebuild -showsdks | grep -i iphoneos
+          node -v
+          npm -v
+      - name: Install npm dependencies
+        script: npm ci
+      - name: Unit tests (must pass)
+        script: npm test
+      - name: Typecheck (must pass)
+        script: npm run typecheck
+      - name: Lint (must pass)
+        script: npm run lint
+      - name: iOS web build + Capacitor sync (guards the https backend URL)
+        script: npm run cap:sync
+      - name: Install CocoaPods
+        script: |
+          set -euo pipefail
+          cd ios/App
+          pod install
+          test -f App.xcworkspace/contents.xcworkspacedata
+          # The review prompt needs its native pod; without it the plugin rejects.
+          grep -q "CapacitorCommunityInAppReview" Podfile.lock
+      - name: Fail unless the iOS 27 SDK is the active iphoneos SDK
+        script: |
+          set -euo pipefail
+          SDK_VER=$(xcrun --sdk iphoneos --show-sdk-version)
+          echo "iphoneos SDK: $SDK_VER"
+          case "$SDK_VER" in
+            27.*) echo "OK: iOS 27 SDK";;
+            *) echo "ERROR: expected iOS 27.x SDK, got $SDK_VER"; exit 1;;
+          esac
+      - name: Set up keychain
+        script: keychain initialize
+      - name: Fetch or create App Store signing files
+        script: |
+          app-store-connect fetch-signing-files "$BUNDLE_ID" \
+            --type IOS_APP_STORE \
+            --create
+      - name: Add certificates to keychain
+        script: keychain add-certificates
+      - name: Apply provisioning profiles to the Xcode project
+        script: xcode-project use-profiles
+      - name: Set build number (max of MIN_BUILD_NUMBER and latest TestFlight + 1)
+        script: |
+          set -euo pipefail
+          LATEST=$(app-store-connect get-latest-testflight-build-number "$APP_STORE_APPLE_ID" 2>/dev/null | tail -n 1 || echo 0)
+          case "$LATEST" in ''|*[!0-9]*) LATEST=0;; esac
+          NEXT=$((LATEST + 1))
+          if [ "$NEXT" -lt "$MIN_BUILD_NUMBER" ]; then NEXT=$MIN_BUILD_NUMBER; fi
+          echo "Latest TestFlight build: $LATEST -> using build number $NEXT"
+          # Info.plist uses $(CURRENT_PROJECT_VERSION); set it directly (no agvtool).
+          PBX="$XCODE_PROJECT/project.pbxproj"
+          sed -i '' -E "s/CURRENT_PROJECT_VERSION = [0-9]+;/CURRENT_PROJECT_VERSION = $NEXT;/g" "$PBX"
+          if ! grep -q "MARKETING_VERSION = ${MARKETING_VERSION};" "$PBX"; then
+            echo "ERROR: expected MARKETING_VERSION = $MARKETING_VERSION in $PBX"
+            grep -n "MARKETING_VERSION" "$PBX" || true
+            exit 1
+          fi
+          grep -n "CURRENT_PROJECT_VERSION\|MARKETING_VERSION" "$PBX"
+          echo "$NEXT" > /tmp/expected_build_number
+      - name: Build signed IPA
+        script: |
+          set +e
+          # Certificates are in the keychain by now, so xcodebuild never sees the
+          # private key in its environment.
+          env -u CERTIFICATE_PRIVATE_KEY \
+            xcode-project build-ipa \
+            --verbose \
+            --workspace "$XCODE_WORKSPACE" \
+            --scheme "$XCODE_SCHEME"
+          status=$?
+          set -e
+          if [ "$status" -ne 0 ]; then
+            echo "build-ipa failed with exit $status; last 200 lines of xcodebuild logs only"
+            # Only the Codemagic CLI xcodebuild logs; never env or DerivedData.
+            # PEM blocks are dropped. Logs are NOT uploaded as artifacts.
+            shopt -s nullglob
+            logs=(/tmp/xcodebuild_logs/*.log)
+            if [ ${#logs[@]} -eq 0 ]; then
+              echo "No xcodebuild logs found under /tmp/xcodebuild_logs"
+            else
+              for f in "${logs[@]}"; do
+                echo "======= $(basename "$f") (tail -n 200) ======="
+                tail -n 200 "$f" | sed -E '/BEGIN[ A-Z0-9]*PRIVATE KEY/,/END[ A-Z0-9]*PRIVATE KEY/d' || true
+              done
+            fi
+            exit "$status"
+          fi
+      - name: Verify IPA (iOS 27 SDK, version, build, privacy manifest, scene delegate)
+        script: |
+          set -euo pipefail
+          IPA=$(ls build/ios/ipa/*.ipa | head -n 1)
+          echo "IPA: $IPA"
+          rm -rf /tmp/ipa_check && mkdir -p /tmp/ipa_check
+          unzip -q "$IPA" -d /tmp/ipa_check
+          APP=$(ls -d /tmp/ipa_check/Payload/*.app)
+          PLIST="$APP/Info.plist"
+          DTSDK=$(/usr/libexec/PlistBuddy -c "Print :DTSDKName" "$PLIST")
+          DTXCODE=$(/usr/libexec/PlistBuddy -c "Print :DTXcode" "$PLIST")
+          VER=$(/usr/libexec/PlistBuddy -c "Print :CFBundleShortVersionString" "$PLIST")
+          BUILD=$(/usr/libexec/PlistBuddy -c "Print :CFBundleVersion" "$PLIST")
+          BID=$(/usr/libexec/PlistBuddy -c "Print :CFBundleIdentifier" "$PLIST")
+          echo "DTSDKName=$DTSDK DTXcode=$DTXCODE version=$VER build=$BUILD bundle=$BID"
+          [ "$BID" = "$BUNDLE_ID" ] || { echo "ERROR: bundle id $BID != $BUNDLE_ID"; exit 1; }
+          if [ "$BUILD" != "$(cat /tmp/expected_build_number)" ]; then
+            echo "ERROR: CFBundleVersion $BUILD != expected $(cat /tmp/expected_build_number)"; exit 1
+          fi
+          if [ "$VER" != "$MARKETING_VERSION" ]; then
+            echo "ERROR: CFBundleShortVersionString $VER != $MARKETING_VERSION"; exit 1
+          fi
+          case "$DTSDK" in
+            "$REQUIRED_SDK_PREFIX"*) echo "OK: built with $DTSDK";;
+            *) echo "ERROR: DTSDKName $DTSDK is not $REQUIRED_SDK_PREFIX*"; exit 1;;
+          esac
+          test -f "$APP/PrivacyInfo.xcprivacy" || { echo "ERROR: app-level PrivacyInfo.xcprivacy missing"; exit 1; }
+          /usr/libexec/PlistBuddy -c "Print :UIApplicationSceneManifest:UISceneConfigurations:UIWindowSceneSessionRoleApplication:0:UISceneDelegateClassName" "$PLIST"
+          test -f "$APP/public/index.html" || { echo "ERROR: web bundle missing from app"; exit 1; }
+          echo "OK: privacy manifest, scene manifest and web bundle present"
+    artifacts:
+      - build/ios/ipa/*.ipa
+      - $HOME/Library/Developer/Xcode/DerivedData/**/Build/**/*.dSYM
+    publishing:
+      app_store_connect:
+        auth: integration
+        # Upload only. No TestFlight beta review submission, no App Store submission.
+        submit_to_testflight: false
+        submit_to_app_store: false

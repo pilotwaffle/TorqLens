@@ -1,6 +1,6 @@
 {
   "name": "torqlens",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "private": true,
   "description": "TorqLens - AI Plant & Weed Scanner. A product of Torq Business Solutions.",
   "scripts": {
