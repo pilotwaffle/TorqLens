@@ -51,7 +51,7 @@ describe('privacy manifest', () => {
     assert.ok(existsSync(path))
     inPhase('PrivacyInfo.xcprivacy', 'PBXResourcesBuildPhase', 'Resources')
   })
-  it('declares no tracking, photos for app functionality, and UserDefaults CA92.1', () => {
+  it('declares no tracking, photos for app functionality, UserDefaults CA92.1 and FileTimestamp C617.1', () => {
     const m = readFileSync(path, 'utf8')
     assert.match(m, /<key>NSPrivacyTracking<\/key>\s*<false\/>/)
     assert.match(m, /<key>NSPrivacyTrackingDomains<\/key>\s*<array\/>/)
@@ -60,6 +60,7 @@ describe('privacy manifest', () => {
     assert.match(m, /<key>NSPrivacyCollectedDataTypeTracking<\/key>\s*<false\/>/)
     assert.match(m, /NSPrivacyCollectedDataTypePurposeAppFunctionality/)
     assert.match(m, /NSPrivacyAccessedAPICategoryUserDefaults[\s\S]*CA92\.1/)
+    assert.match(m, /NSPrivacyAccessedAPICategoryFileTimestamp<\/string>\s*<key>NSPrivacyAccessedAPITypeReasons<\/key>\s*<array>\s*<string>C617\.1<\/string>/)
   })
 })
 
@@ -106,5 +107,16 @@ describe('codemagic.yaml safety', () => {
     assert.ok(i('script: npm test') > 0 && i('script: npm test') < i('npm run cap:sync'))
     assert.ok(i('npm run typecheck') < i('npm run cap:sync'))
     assert.ok(i('npm run lint') < i('npm run cap:sync'))
+  })
+})
+
+describe('scripts/mac-setup.sh', () => {
+  it('reads the committed version and build instead of forcing one', () => {
+    const sh = readFileSync('scripts/mac-setup.sh', 'utf8')
+    assert.doesNotMatch(sh, /CURRENT_PROJECT_VERSION = \d+;\/g/)
+    assert.doesNotMatch(sh, /sed[^\n]*CURRENT_PROJECT_VERSION/)
+    assert.doesNotMatch(sh, /build 3/)
+    assert.match(sh, /BUILD=\$\(grep -m1 'CURRENT_PROJECT_VERSION = '/)
+    assert.match(sh, /VERSION=\$\(grep -m1 'MARKETING_VERSION = '/)
   })
 })

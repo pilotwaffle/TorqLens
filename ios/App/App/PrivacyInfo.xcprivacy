@@ -37,6 +37,17 @@
 				<string>CA92.1</string>
 			</array>
 		</dict>
+		<!-- WKWebView reads file timestamps of the bundled web assets (public/). Same
+		     declaration as NutriScan's accepted manifest. C617.1: files inside the app
+		     container, timestamps not shared off device. -->
+		<dict>
+			<key>NSPrivacyAccessedAPIType</key>
+			<string>NSPrivacyAccessedAPICategoryFileTimestamp</string>
+			<key>NSPrivacyAccessedAPITypeReasons</key>
+			<array>
+				<string>C617.1</string>
+			</array>
+		</dict>
 	</array>
 </dict>
 </plist>
