@@ -1,19 +1,27 @@
 import type { Metadata, Viewport } from "next";
-import { Hanken_Grotesk, JetBrains_Mono } from "next/font/google";
+import localFont from "next/font/local";
 import "./globals.css";
 
-const hanken = Hanken_Grotesk({
+// Self-hosted fonts (SIL OFL 1.1, licenses in ./fonts). next/font/google
+// fetched fonts.googleapis.com at build time and failed the offline/CI
+// Codemagic iOS build; local files make the build hermetic. Variable fonts,
+// latin subset (same files Google serves), same CSS variable names as before.
+const hanken = localFont({
+  src: "./fonts/HankenGrotesk-Variable-latin.woff2",
   variable: "--font-hanken",
-  subsets: ["latin"],
-  weight: ["400", "500", "600", "700", "800"],
+  weight: "400 800",
+  style: "normal",
   display: "swap",
+  fallback: ["ui-sans-serif", "system-ui", "sans-serif"],
 });
 
-const jetbrains = JetBrains_Mono({
+const jetbrains = localFont({
+  src: "./fonts/JetBrainsMono-Variable-latin.woff2",
   variable: "--font-jetbrains",
-  subsets: ["latin"],
-  weight: ["400", "500", "600"],
+  weight: "400 600",
+  style: "normal",
   display: "swap",
+  fallback: ["ui-monospace", "monospace"],
 });
 
 export const metadata: Metadata = {
